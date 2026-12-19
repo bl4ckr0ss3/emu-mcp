@@ -85,10 +85,11 @@ def test_doctor_with_installed_dependencies() -> None:
 
 
 def test_doctor_continues_after_dll_error(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    def load(module: str) -> None:
+    def load(module: str) -> Mock:
         if module == "unicorn":
             raise OSError("DLL load failed")
         print(f"loading {module}")
+        return Mock(spec=["MCPServer"])
 
     monkeypatch.setattr(doctor, "import_module", load)
     assert doctor.run_doctor("json") == 1
@@ -98,6 +99,30 @@ def test_doctor_continues_after_dll_error(monkeypatch: pytest.MonkeyPatch, capsy
     assert "DLL load failed" in checks["unicorn"]["error"]
     assert checks["mcp"]["error"] is None
     assert "loading mcp.server" in captured.err
+
+
+def test_doctor_handles_unreadable_metadata(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def version(name: str) -> str:
+        if name == "capstone":
+            raise OSError("cannot read METADATA")
+        return "1.0"
+
+    monkeypatch.setattr(doctor.metadata, "version", version)
+    monkeypatch.setattr(doctor, "import_module", Mock())
+    assert doctor.run_doctor("json") == 1
+    checks = json.loads(capsys.readouterr().out)["dependencies"]
+    assert "cannot read METADATA" in checks["capstone"]["error"]
+    assert checks["lief"]["error"] is None
+
+
+@pytest.mark.parametrize("has_fastmcp", [True, False])
+def test_doctor_checks_sdk_fallback(monkeypatch: pytest.MonkeyPatch, has_fastmcp: bool) -> None:
+    fallback = Mock(spec=["FastMCP"] if has_fastmcp else [])
+    load = Mock(side_effect=[Mock(spec=[]), fallback])
+    monkeypatch.setattr(doctor, "import_module", load)
+    result = doctor._check_dependency("mcp")
+    assert (result["error"] is None) == has_fastmcp
+    assert load.call_args_list == [call("mcp.server"), call("mcp.server.fastmcp")]
 
 
 def test_public_classes_are_still_importable() -> None:

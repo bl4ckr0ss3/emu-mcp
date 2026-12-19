@@ -11,14 +11,27 @@ from importlib import import_module, metadata
 from emu_mcp import __version__
 
 
+def _check_mcp_server() -> None:
+    """Check the two supported SDK entry points without constructing a server."""
+    if hasattr(import_module("mcp.server"), "MCPServer"):
+        return
+    if not hasattr(import_module("mcp.server.fastmcp"), "FastMCP"):
+        raise ImportError("MCPServer and FastMCP are both unavailable")
+
+
 def _check_dependency(name: str) -> dict[str, str | None]:
+    version = None
     try:
         version = metadata.version(name)
-    except metadata.PackageNotFoundError:
-        return {"version": None, "error": f"{name} is not installed"}
-    try:
+        if not version:
+            raise ValueError("missing package version")
         # Native libraries can fail to load even when package metadata is present.
-        import_module("mcp.server" if name == "mcp" else name)
+        if name == "mcp":
+            _check_mcp_server()
+        else:
+            import_module(name)
+    except metadata.PackageNotFoundError as exc:
+        return {"version": version, "error": str(exc)}
     except Exception as exc:
         # A broken package should not prevent checks of the other dependencies.
         return {"version": version, "error": f"{type(exc).__name__}: {exc}"}
