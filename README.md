@@ -2,52 +2,74 @@
 
 Unicorn Engine emulation and tracing MCP server with IDA Pro 9.x integration.
 
-`emu-mcp` gives an MCP client (Cursor, Claude Desktop, or any stdio/HTTP host) a live CPU: load shellcode or a PE/ELF/Mach-O image, single-step or run until a stop address, snapshot and diff state, stub imports, recover decrypted strings, and export a Tenet `.trace` for IDA. An IDA plugin talks to the same engine over a local HTTP bridge so analysis can move between the disassembler and the emulator without copy-paste.
+`emu-mcp` gives an MCP client a live CPU: load shellcode or a PE/ELF/Mach-O image, single-step or run until a stop address, snapshot and diff state, stub imports, recover decrypted strings, dump unpacked payloads, and export a Tenet `.trace` for IDA. An IDA plugin talks to the same engine over a local HTTP bridge.
 
 Author: **BLACKROSE** (`bl4ckr0ss3`)  
-License: MIT
+License: MIT  
+Version: **0.2.0**
 
-## Why this exists
+## Features
 
-Static disassembly stops at encrypted buffers, packed stubs, and flattened dispatchers. `emu-mcp` runs those paths under Unicorn with Capstone visibility, LIEF loaders, and a tool surface an agent can call directly:
+| Area | What it does |
+| --- | --- |
+| CPU | x86 / x64 / ARM / ARM64 / MIPS sessions via Unicorn + Capstone |
+| Loaders | Shellcode hex, PE, ELF, Mach-O via LIEF |
+| Windows env | Synthetic TEB/PEB, `PEB_LDR_DATA` module lists, fake DLL PE export tables |
+| API stubs | Win32 + CRT pack covering memory, loader, strings, network, process, anti-debug |
+| Analysis | `diff_state` ASCII/UTF-16/entropy/magic, MZ/ELF/Mach-O scan, memory dump, crypto constants |
+| Trace | Instruction/memory trace, hot-loop summary, Tenet export |
+| IDA 9.x | `sync_from_idb`, `emulate_cursor`, repeatable comments, Tenet path |
 
-- multi-session x86 / x64 / ARM / ARM64 / MIPS emulation
-- snapshots and `diff_state` for unpacking and string decryption
-- import/API stubs with a call log
-- instruction traces and Tenet export
-- IDA 9.x push/emulate/write-back
+## Architecture
+
+```text
+ MCP client (Cursor / Claude / Windsurf)
+              |  stdio / streamable-http / SSE
+              v
+        +-----------+        +------------------+
+        | mcp_server| -----> | Engine.dispatch  |
+        +-----------+        +------------------+
+                                      |
+          +---------------------------+---------------------------+
+          |                           |                           |
+          v                           v                           v
+   SessionManager              ApiStubber / winenv           analysis / tracer
+   Unicorn sessions            TEB PEB fake DLLs             dump / crypto / Tenet
+          ^
+          |  HTTP JSON :8741
+   IDA Pro 9.x plugin  (sync_from_idb <-> emulate_cursor)
+```
+
+```mermaid
+flowchart LR
+  Client[MCP client] --> MCP[mcp_server]
+  IDA[IDA Pro 9.x plugin] --> Bridge[HTTP bridge :8741]
+  MCP --> Engine
+  Bridge --> Engine
+  Engine --> Session[Unicorn session]
+  Session --> WinEnv[TEB/PEB/fake DLLs]
+  Session --> Stubs[ApiStubber]
+  Session --> Analysis[diff / unpack / crypto]
+```
 
 ## Install
 
-Python 3.10+:
-
 ```bash
-git clone https://github.com/bl4ckr0ss3/emu-mcp.git
-cd emu-mcp
-python3 -m pip install -e ".[dev]"
-emu-mcp --help
+git clone https://github.com/bl4ckr0ss3/emu-mcp.git && cd emu-mcp && python3 -m pip install -e ".[dev]"
 ```
 
-Runtime dependencies: `unicorn`, `capstone`, `lief`, and the official `mcp` SDK.
-
-## Quickstart
+Python 3.10+. Runtime dependencies: `unicorn`, `capstone`, `lief`, `mcp`.
 
 ```bash
-# MCP over stdio (default) plus the IDA bridge on 127.0.0.1:8741
-emu-mcp
-
-# Streamable HTTP MCP on http://127.0.0.1:8000/mcp
-emu-mcp --transport streamable-http --host 127.0.0.1 --port 8000
-
-# Legacy SSE transport
-emu-mcp --transport sse --port 8000
+emu-mcp                                          # stdio MCP + IDA bridge on 127.0.0.1:8741
+emu-mcp --transport streamable-http --port 8000  # HTTP MCP at /mcp
 ```
-
-`--transport http` is an alias for `streamable-http`. Logs go to stderr so stdio MCP stays clean.
 
 ## MCP client config
 
-### Cursor (stdio)
+Use an absolute path to `emu-mcp` if the host `PATH` does not include the virtualenv.
+
+### Cursor
 
 `.cursor/mcp.json`:
 
@@ -62,7 +84,7 @@ emu-mcp --transport sse --port 8000
 }
 ```
 
-### Claude Desktop (stdio)
+### Claude Desktop
 
 `claude_desktop_config.json`:
 
@@ -77,9 +99,28 @@ emu-mcp --transport sse --port 8000
 }
 ```
 
-### Streamable HTTP
+### Claude Code
 
-Start the server with `--transport streamable-http`, then point the client at `/mcp`:
+```bash
+claude mcp add emu-mcp -- emu-mcp --transport stdio
+```
+
+### Windsurf
+
+`~/.codeium/windsurf/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "emu-mcp": {
+      "command": "emu-mcp",
+      "args": ["--transport", "stdio"]
+    }
+  }
+}
+```
+
+### Streamable HTTP
 
 ```json
 {
@@ -91,19 +132,159 @@ Start the server with `--transport streamable-http`, then point the client at `/
 }
 ```
 
-### SSE
+## Walkthrough: PEB-walking x64 shellcode
+
+Windows x64 shellcode reads `gs:[0x60]`, walks `InMemoryOrderModuleList`, finds `kernel32.dll`, hashes exports with ROR13, calls `VirtualAlloc`, XOR-decrypts `EMU_WINEXEC_OK`, then calls `WinExec`.
+
+```text
+create_session   shellcode_hex=<peb walker> arch=x64 os=windows kind=shellcode
+write_memory     0x10002000 <xor-5a ciphertext>
+emulate_until    start=0x10000000 max_instructions=200000
+get_api_log
+```
+
+`create_session`:
 
 ```json
 {
-  "mcpServers": {
-    "emu-mcp": {
-      "url": "http://127.0.0.1:8000/sse"
-    }
-  }
+  "session_id": "emu-1",
+  "format": "shellcode",
+  "arch": "x64",
+  "os": "windows",
+  "abi": "win64",
+  "entry": "0x10000000",
+  "image_base": "0x10000000",
+  "pc": "0x10000000",
+  "win_env": true,
+  "ok": true
 }
 ```
 
-Use an absolute path to `emu-mcp` if the host's `PATH` does not include your virtualenv.
+`emulate_until`:
+
+```json
+{
+  "stop_reason": "until",
+  "pc": "0xdead0000",
+  "instructions": 3460,
+  "fault": null
+}
+```
+
+`get_api_log`:
+
+```json
+{
+  "calls": [
+    {
+      "name": "VirtualAlloc",
+      "address": "0x76101180",
+      "args": ["0x0", "0x1000", "0x3000", "0x4"],
+      "return_value": "0x50001000",
+      "pc": "0x76101180",
+      "caller_pc": "0x1000011d",
+      "library": "kernel32.dll",
+      "details": {"dwSize": 4096, "flProtect": "0x4"}
+    },
+    {
+      "name": "WinExec",
+      "address": "0x761011c0",
+      "args": ["0x50001000", "0x1"],
+      "return_value": "0x21",
+      "pc": "0x761011c0",
+      "caller_pc": "0x1000014f",
+      "library": "kernel32.dll",
+      "details": {"lpCmdLine": "EMU_WINEXEC_OK", "uCmdShow": 1}
+    }
+  ],
+  "count": 2,
+  "ok": true
+}
+```
+
+x86 shellcode uses `fs:[0x30]` the same way. `IsDebuggerPresent` returns 0; `CheckRemoteDebuggerPresent` writes `*pbDebuggerPresent = 0` and returns 1.
+
+## Walkthrough: XOR-unpacked PE, Tenet trace, IDA write-back
+
+An XOR-encrypted PE32+ is written into `VirtualAlloc` memory, decrypted in place, scanned, dumped, then the same decryptor is synced from IDA and annotated.
+
+```text
+scan_unpacked_payloads   min_size=64
+dump_memory_to_file      address=0x50001000 size=1024 output_path=/tmp/emu-mcp-unpacked.bin
+sync_from_idb            cursor/function bytes from the IDB
+emulate_cursor           start_ea/end_ea of the decryptor
+```
+
+`scan_unpacked_payloads`:
+
+```json
+{
+  "count": 1,
+  "payloads": [
+    {
+      "address": "0x50001000",
+      "size": 8192,
+      "format": "PE",
+      "sha256": "ff810f941f1d9e5663c8b1b793d86a5bd4736a5aea87e9958f45fcbacd2ec871",
+      "preview": "MZ.............................."
+    }
+  ]
+}
+```
+
+`dump_memory_to_file`:
+
+```json
+{
+  "path": "/tmp/emu-mcp-unpacked.bin",
+  "address": "0x50001000",
+  "size": 1024,
+  "sha256": "d15439f5a914797de19c0f244d84fa5a92638dd9d2637904583afee4a21790b0",
+  "md5": "ee9c4790426074ed9f2244d3345958c8",
+  "magic": "PE/MZ",
+  "preview": "MZ..............................",
+  "ok": true
+}
+```
+
+`sync_from_idb`:
+
+```json
+{
+  "session_id": "emu-3",
+  "arch": "x64",
+  "entry": "0x10000000",
+  "cursor": "0x10000000",
+  "start_ea": "0x10000000",
+  "end_ea": "0x1000001c"
+}
+```
+
+`emulate_cursor`:
+
+```json
+{
+  "stop_reason": "until",
+  "decrypted_strings": [
+    {
+      "address": "0x10001000",
+      "encoding": "ascii",
+      "length": 13,
+      "value": "HELLO_EMU_MCP"
+    }
+  ],
+  "comments": [
+    {
+      "ea": "0x10001000",
+      "text": "emu-mcp: ascii 'HELLO_EMU_MCP'",
+      "repeatable": true
+    }
+  ],
+  "tenet_trace_path": "/tmp/emu-mcp-i9u69ot0.trace"
+}
+```
+
+Load the `.trace` in IDA with Tenet. Each line is one instruction delta; `rip`/`eip`/`pc` is present on every line.
 
 ## MCP tools
 
@@ -111,106 +292,63 @@ Use an absolute path to `emu-mcp` if the host's `PATH` does not include your vir
 
 | Tool | Purpose |
 | --- | --- |
-| `create_session` | Load shellcode hex or a PE/ELF/Mach-O path/bytes; auto-detect arch; map segments; init stack/TEB/entry |
-| `list_sessions` | List live sessions |
-| `close_session` | Tear down a session |
-| `get_session_info` | Arch, ABI, entry, PC, import/symbol counts |
+| `create_session` | Load shellcode or PE/ELF/Mach-O; `init_win_env` defaults true for Windows PE / `os=windows` |
+| `list_sessions` / `close_session` / `get_session_info` | Session lifecycle |
 | `list_symbols` / `list_imports` | Image symbols and import-to-stub bindings |
-| `emulate_until` | Run from `start` until `end`/`stop`, breakpoint, `max_instructions`, or `timeout_ms` |
-| `step` | Step N instructions; returns Capstone disassembly and changed registers |
+| `setup_windows_env` | Map TEB/PEB, LDR lists, and fake DLL export tables |
+| `emulate_until` / `step` | Run until stop/breakpoint/limit, or step N instructions |
 | `set_breakpoint` / `remove_breakpoint` / `list_breakpoints` | Execution breakpoints |
 | `read_registers` / `write_registers` | GPR access |
-| `read_memory` / `write_memory` / `map_memory` | Memory access; writes auto-map pages |
-| `list_memory_regions` | Labeled regions (image, stack, heap, TEB, stubs) |
-| `search_memory` | Hex pattern (`??` wildcards) or ASCII/UTF-16 string |
-| `extract_strings` | ASCII and UTF-16LE strings from mapped memory |
-| `snapshot_create` / `snapshot_restore` / `snapshot_list` | Full register + memory checkpoints |
-| `diff_state` | Register and memory deltas versus a snapshot |
-| `stub_api` | Hook an import or address with a built-in or constant-return stub |
-| `list_stubs` | Installed stubs |
-| `get_api_log` | Recorded stub calls, arguments, return values |
-| `trace_start` / `trace_stop` / `trace_summary` | Instruction counts, BB/address hits, hot loops/dispatchers |
-| `export_tenet` | Tenet `.trace` text (`reg=val,mr=addr:hex,mw=addr:hex`) |
-| `disassemble` | Capstone listing at an address or PC |
-| `ida_sync` / `ida_writeback` | Same operations the IDA plugin uses |
+| `read_memory` / `write_memory` / `map_memory` / `list_memory_regions` | Memory access |
+| `search_memory` / `extract_strings` | Hex/ASCII/UTF-16 search and string recovery |
+| `snapshot_create` / `snapshot_restore` / `snapshot_list` | Register + memory checkpoints |
+| `diff_state` | Register/memory deltas with ASCII, UTF-16, entropy, and magic |
+| `scan_unpacked_payloads` | Find embedded PE (`MZ` + `PE\0\0`), ELF, Mach-O |
+| `dump_memory_to_file` | Write a buffer to disk; returns SHA-256, MD5, magic |
+| `find_crypto_patterns` | AES S-box/Rcon, ChaCha20, SHA-256, MD5, CRC32, RC4 KSA, XOR/ROL/ROR loops |
+| `stub_api` / `list_stubs` / `get_api_log` | Hook APIs and read the call log |
+| `trace_start` / `trace_stop` / `trace_summary` / `export_tenet` | Trace and Tenet `.trace` |
+| `disassemble` | Capstone listing |
+| `sync_from_idb` / `emulate_cursor` | IDA cursor/function sync and annotated emulation |
+| `ida_sync` / `ida_writeback` | Legacy IDA bridge operations |
 
-Built-in stubs: `VirtualAlloc`, `VirtualFree`, `HeapAlloc`, `malloc`, `calloc`, `free`, `memcpy`, `memset`, `strlen`, `GetProcAddress`, `LoadLibraryA`, `LoadLibraryW`.
+Built-in Win32/CRT stubs include `VirtualAlloc`, `VirtualAllocEx`, `VirtualProtect`, `VirtualFree`, `HeapAlloc`, `HeapReAlloc`, `HeapFree`, `GetProcessHeap`, `LocalAlloc`, `GlobalAlloc`, `NtAllocateVirtualMemory`, `NtProtectVirtualMemory`, `malloc`, `calloc`, `realloc`, `free`, `LoadLibraryA/W/ExA/ExW`, `GetModuleHandleA/W`, `GetProcAddress`, `memcpy`, `memmove`, `memset`, `strlen`, `wcslen`, `strcpy`, `strncpy`, `strcmp`, `lstrlenA/W`, `lstrcpyA`, `RtlMoveMemory`, `RtlZeroMemory`, `InternetOpenA/W`, `InternetConnectA`, `InternetOpenUrlA`, `HttpOpenRequestA`, `HttpSendRequestA`, `WinHttpOpen`, `WinHttpConnect`, `WSAStartup`, `socket`, `connect`, `CreateProcessA/W`, `WinExec`, `GetTickCount`, `GetTickCount64`, `Sleep`, `IsDebuggerPresent`, `CheckRemoteDebuggerPresent`, `GetLastError`, `SetLastError`.
 
 ## IDA Pro 9.x plugin
 
-1. Start the server so the bridge is up: `emu-mcp` (bridge default `http://127.0.0.1:8741`).
-2. Copy `ida_plugin/emu_mcp_ida.py` **and** `ida_plugin/emu_mcp_protocol.py` into IDA's `plugins/` directory.
-3. In IDA: **Edit → Plugins → emu-mcp**, or the registered actions:
-   - `emu-mcp: Sync IDB to emulator` — push segments, bytes, image base, and cursor
-   - `emu-mcp: Emulate current function` — snapshot, run the function, write back strings
+1. Start `emu-mcp` so the bridge is listening on `http://127.0.0.1:8741`.
+2. Copy `ida_plugin/emu_mcp_ida.py` and `ida_plugin/emu_mcp_protocol.py` into IDA's `plugins/` directory.
+3. Actions:
+   - `emu-mcp: Sync IDB to emulator`
+   - `Emu-MCP: Emulate current function` — syncs cursor/function, emulates, applies repeatable comments at decrypted strings and API call sites, prints a summary
    - `emu-mcp: Emulate from cursor`
+   - `Emu-MCP: Export & load Tenet trace` — writes a `.trace` and prints the path
    - `emu-mcp: Write back strings/comments`
 
-Write-back applies repeatable comments and `str_*` names at recovered string addresses. Protocol helpers live in `emu_mcp_protocol.py` and are unit-tested without IDA.
-
-Bridge endpoints (JSON):
+Bridge endpoints:
 
 - `GET /health`
+- `POST /ida/sync_from_idb`
+- `POST /ida/emulate_cursor`
 - `POST /v1/ida/sync`
 - `POST /v1/ida/emulate`
 - `POST /v1/ida/writeback`
-- `POST /v1/rpc` `{ "method": "...", "params": { ... } }`
+- `POST /v1/rpc`
 
-## Workflow: decrypt strings, then open the trace in Tenet
-
-XOR decoder at `0x10000000`, ciphertext at `0x10001000`:
-
-```text
-create_session  shellcode_hex=<decryptor> arch=x64 base=0x10000000
-write_memory    0x10001000 <ciphertext hex>
-snapshot_create
-emulate_until   start=0x10000000 end=<addr after last insn>
-diff_state      <snapshot_id>          # mutated bytes are the plaintext
-extract_strings min_length=4           # HELLO_EMU_MCP
-search_memory   ascii=HELLO_EMU_MCP
-```
-
-The same sequence recovers stack strings (`TENET_OK` built with `mov dword [rsp+…]`).
-
-Tenet:
-
-```text
-trace_start
-emulate_until   start=… end=…
-trace_stop
-export_tenet    path=sample.trace
-trace_summary                         # hot loops / dispatcher candidates
-```
-
-Load `sample.trace` in IDA with the Tenet plugin. Each line is one instruction delta; `rip`/`eip`/`pc` is present on every line.
-
-## Workflow: packed sample / API stubs
-
-```text
-create_session  path=sample.exe
-stub_api        VirtualAlloc
-stub_api        memcpy
-emulate_until   start=<entry or unpack stub> end=<OEP candidate> max_instructions=5000000
-get_api_log                           # allocations and copies
-diff_state      <pre-run snapshot>    # newly written pages are the unpacked image
-extract_strings
-export_tenet
-```
-
-For a PE/ELF, imports are stubbed automatically when the loader can resolve IAT/GOT slots. `GetProcAddress` returns a stub address so subsequent calls stay inside the emulator.
+Protocol helpers in `emu_mcp_protocol.py` have no `idaapi` dependency and are unit-tested.
 
 ## Tests
 
 ```bash
-python3 -m pytest
+python3 -m pytest -v
 ```
 
-The suite executes real x86-64 and ARM64 machine code: XOR decryption, stack strings + Tenet export, `malloc`/`VirtualAlloc` + `memcpy` stubs, snapshot rollback, MCP tool calls (in-memory and stdio), and IDA bridge/plugin sync.
+The suite executes real x86, x86-64, and ARM64 machine code: PEB walks, ROR13 API hashing, XOR decryption, unpacker dumps, crypto constants, MCP transports, and IDA bridge/plugin sync.
 
 ## Layout
 
 ```text
-src/emu_mcp/     engine, loader, session manager, stubs, tracer, MCP, HTTP bridge
+src/emu_mcp/     engine, loader, session, winenv, stubs, analysis, tracer, MCP, HTTP bridge
 ida_plugin/      IDA Pro 9.x plugin and protocol helpers
 tests/           pytest suite with assembled samples and PE/ELF/Mach-O fixtures
 ```

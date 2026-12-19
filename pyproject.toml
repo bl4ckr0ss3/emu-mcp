@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emu-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Unicorn Engine emulation and tracing MCP server with IDA Pro integration"
 readme = "README.md"
 requires-python = ">=3.10"

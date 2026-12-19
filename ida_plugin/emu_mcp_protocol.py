@@ -21,6 +21,7 @@ class IdaBackend(Protocol):
     def set_comment(self, ea: int, text: str, repeatable: bool = True) -> None: ...
     def set_name(self, ea: int, name: str) -> None: ...
     def message(self, text: str) -> None: ...
+    def input_path(self) -> str: ...
 
 
 def normalize_arch(procname: str, bits: int) -> str:
@@ -61,16 +62,82 @@ def collect_segments(backend: IdaBackend, *, max_seg_size: int = 8 * 1024 * 1024
     return collected
 
 
+def _ea(value: Any) -> int:
+    if isinstance(value, str):
+        return int(value, 16) if value.lower().startswith("0x") else int(value, 0)
+    return int(value)
+
+
 def build_sync_payload(backend: IdaBackend) -> dict[str, Any]:
     cursor = backend.cursor()
     bounds = backend.function_bounds(cursor)
     entry = bounds[0] if bounds else cursor
-    return {
+    payload = {
         "arch": backend.architecture(),
         "image_base": hex(backend.imagebase()),
         "cursor": hex(cursor),
         "entry": hex(entry),
         "segments": collect_segments(backend),
+    }
+    if bounds:
+        payload["start_ea"] = hex(bounds[0])
+        payload["end_ea"] = hex(bounds[1])
+    path_fn = getattr(backend, "input_path", None)
+    if callable(path_fn):
+        path = path_fn()
+        if path:
+            payload["path"] = path
+            payload["binary_path"] = path
+    return payload
+
+
+def build_sync_from_idb_payload(
+    backend: IdaBackend,
+    *,
+    registers: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = build_sync_payload(backend)
+    if registers:
+        payload["registers"] = registers
+    return payload
+
+
+def build_emulate_cursor_payload(
+    backend: IdaBackend,
+    session_id: str,
+    *,
+    max_instructions: int = 1_000_000,
+) -> dict[str, Any]:
+    cursor = backend.cursor()
+    bounds = backend.function_bounds(cursor)
+    start, end = bounds if bounds else (cursor, None)
+    payload: dict[str, Any] = {
+        "session_id": session_id,
+        "cursor": hex(cursor),
+        "start": hex(start),
+        "start_ea": hex(start),
+        "max_instructions": max_instructions,
+    }
+    if end is not None:
+        payload["end"] = hex(end)
+        payload["end_ea"] = hex(end)
+    return payload
+
+
+def annotation_payload(result: dict[str, Any]) -> dict[str, Any]:
+    comments = []
+    for item in result.get("comments") or []:
+        ea = item.get("ea", item.get("address"))
+        text = item.get("text", item.get("comment") or "")
+        comments.append({"ea": ea, "text": text, "repeatable": bool(item.get("repeatable", True))})
+    names = []
+    for item in result.get("names") or []:
+        names.append({"ea": item.get("ea", item.get("address")), "name": item.get("name")})
+    return {
+        "comments": comments,
+        "names": names,
+        "decrypted_strings": result.get("decrypted_strings") or result.get("strings") or [],
+        "tenet_trace_path": result.get("tenet_trace_path"),
     }
 
 
@@ -78,14 +145,18 @@ def apply_writeback(backend: IdaBackend, writeback: dict[str, Any]) -> dict[str,
     comments = 0
     names = 0
     for item in writeback.get("comments") or []:
-        ea = int(str(item["address"]), 16) if isinstance(item["address"], str) else int(item["address"])
-        backend.set_comment(ea, str(item.get("comment") or ""), bool(item.get("repeatable", True)))
+        raw_ea = item.get("ea", item.get("address"))
+        ea = _ea(raw_ea)
+        text = str(item.get("text") or item.get("comment") or "")
+        backend.set_comment(ea, text, bool(item.get("repeatable", True)))
         comments += 1
     for item in writeback.get("names") or []:
-        ea = int(str(item["address"]), 16) if isinstance(item["address"], str) else int(item["address"])
+        raw_ea = item.get("ea", item.get("address"))
+        ea = _ea(raw_ea)
         backend.set_name(ea, str(item.get("name") or ""))
         names += 1
-    return {"comments": comments, "names": names, "strings": len(writeback.get("strings") or [])}
+    strings = writeback.get("strings") or writeback.get("decrypted_strings") or []
+    return {"comments": comments, "names": names, "strings": len(strings)}
 
 
 class BridgeClient:
@@ -121,17 +192,47 @@ class BridgeClient:
     def sync(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/v1/ida/sync", payload)
 
+    def sync_from_idb(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/ida/sync_from_idb", payload)
+
     def emulate(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/v1/ida/emulate", payload)
+
+    def emulate_cursor(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/ida/emulate_cursor", payload)
 
     def writeback(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         return self._request("POST", "/v1/ida/writeback", payload or {})
 
 
 def sync_idb(backend: IdaBackend, client: BridgeClient) -> dict[str, Any]:
-    payload = build_sync_payload(backend)
-    result = client.sync(payload)
+    payload = build_sync_from_idb_payload(backend)
+    try:
+        result = client.sync_from_idb(payload)
+    except RuntimeError:
+        result = client.sync(payload)
     backend.message(f"[emu-mcp] synced session {result.get('session_id')} ({len(payload['segments'])} segments)\n")
+    return result
+
+
+def emulate_cursor(
+    backend: IdaBackend,
+    client: BridgeClient,
+    session_id: str,
+    *,
+    max_instructions: int = 1_000_000,
+) -> dict[str, Any]:
+    payload = build_emulate_cursor_payload(backend, session_id, max_instructions=max_instructions)
+    result = client.emulate_cursor(payload)
+    annotations = annotation_payload(result)
+    applied = apply_writeback(backend, annotations)
+    backend.message(
+        "[emu-mcp] emulate_cursor "
+        f"stop={result.get('emulation', {}).get('stop_reason')} "
+        f"strings={applied['strings']} comments={applied['comments']} "
+        f"tenet={annotations.get('tenet_trace_path')}\n"
+    )
+    result["annotations"] = annotations
     return result
 
 

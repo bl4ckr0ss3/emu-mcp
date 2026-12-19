@@ -64,6 +64,7 @@ class EmulationSession:
         *,
         abi: str | None = None,
         stack_size: int = STACK_SIZE,
+        init_win_env: bool = True,
     ) -> None:
         self.session_id = session_id
         self.image = image
@@ -77,6 +78,7 @@ class EmulationSession:
         self.snapshots = SnapshotStore()
         self.stubber = ApiStubber(self)
         self.tracer = Tracer()
+        self.win_env: Any = None
         self.lock = threading.RLock()
         self.stack_size = stack_size
         self.created_at = time.time()
@@ -86,8 +88,10 @@ class EmulationSession:
         self._install_hooks()
         self._map_image()
         self.stubber.ensure_runtime_maps()
-        self.stubber.install_imports()
         self._setup_runtime()
+        if init_win_env and image.os == "windows" and self.spec.name in {"x86", "x64"}:
+            self.setup_windows_env()
+        self.stubber.install_imports()
 
     def close(self) -> None:
         with self.lock:
@@ -203,10 +207,21 @@ class EmulationSession:
             self.write_memory_raw(TEB_BASE + 0x60, PEB_BASE.to_bytes(8, "little"))
             self.uc.reg_write(reg_id("x64", "gs_base"), TEB_BASE)
         else:
+            from emu_mcp.winenv import _setup_x86_gdt
+
             self.write_memory_raw(TEB_BASE + 0x18, TEB_BASE.to_bytes(4, "little"))
             self.write_memory_raw(TEB_BASE + 0x30, PEB_BASE.to_bytes(4, "little"))
-            self.uc.reg_write(reg_id("x86", "fs_base"), TEB_BASE)
-        self.write_memory_raw(PEB_BASE + (0x10 if self.spec.name == "x64" else 0x08), self.image.image_base.to_bytes(self.spec.ptr_size, "little"))
+            _setup_x86_gdt(self, TEB_BASE)
+        self.write_memory_raw(
+            PEB_BASE + (0x10 if self.spec.name == "x64" else 0x08),
+            self.image.image_base.to_bytes(self.spec.ptr_size, "little"),
+        )
+
+    def setup_windows_env(self, *, image_name: str = "sample.exe") -> dict[str, Any]:
+        from emu_mcp.winenv import setup_windows_env as _setup_win_env
+
+        with self.lock:
+            return _setup_win_env(self, image_name=image_name)
 
     def read_memory_raw(self, address: int, size: int) -> bytes:
         if size < 0:
@@ -559,7 +574,9 @@ class EmulationSession:
             snap_id = self.snapshots.next_id()
             snap = Snapshot(
                 snapshot_id=snap_id,
-                registers=self.read_registers(list(self.spec.gprs) + (["gs_base"] if self.spec.name == "x64" else ["fs_base"] if self.spec.name == "x86" else [])),
+                registers=self.read_registers(
+                    list(self.spec.gprs) + (["gs_base"] if self.spec.name == "x64" else [])
+                ),
                 memory=self._memory_image(),
                 heap_state=self.stubber.snapshot(),
                 stub_state={},
@@ -648,6 +665,7 @@ class EmulationSession:
             "imports": len(self.image.imports),
             "symbols": len(self.image.symbols),
             "breakpoints": [hex_addr(a) for a in sorted(self.breakpoints)],
+            "win_env": self.win_env is not None,
         }
 
     def list_symbols(self, query: str | None = None) -> dict[str, Any]:

@@ -5,6 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from emu_mcp.analysis import (
+    ascii_strings_preview,
+    detect_magic_in_diff,
+    shannon_entropy,
+    utf16_strings_preview,
+)
 from emu_mcp.errors import SnapshotNotFound
 from emu_mcp.util import hex_addr, hex_bytes
 
@@ -87,6 +93,7 @@ def diff_memory(
         if len(new) < length:
             new = new + b"\x00" * (length - len(new))
         i = 0
+        page_spans: list[tuple[int, int]] = []
         while i < length:
             if old[i] == new[i]:
                 i += 1
@@ -94,18 +101,35 @@ def diff_memory(
             start = i
             while i < length and old[i] != new[i]:
                 i += 1
+            page_spans.append((start, i))
+        # Merge nearby spans so UTF-16LE strings (with interleaved NULs) stay intact.
+        merged: list[tuple[int, int]] = []
+        for start, end in page_spans:
+            if merged and start - merged[-1][1] <= 16:
+                merged[-1] = (merged[-1][0], end)
+            else:
+                merged.append((start, end))
+        for start, end in merged:
             if len(ranges) >= max_ranges:
                 truncated = True
                 return ranges, truncated
-            chunk_before = old[start:i]
-            chunk_after = new[start:i]
+            chunk_before = old[start:end]
+            chunk_after = new[start:end]
+            entropy_before = shannon_entropy(chunk_before)
+            entropy_after = shannon_entropy(chunk_after)
             ranges.append(
                 {
                     "address": hex_addr(base + start),
-                    "size": i - start,
+                    "size": end - start,
                     "before": hex_bytes(chunk_before),
                     "after": hex_bytes(chunk_after),
                     "page": hex_addr(base),
+                    "ascii_preview": ascii_strings_preview(chunk_after),
+                    "utf16_preview": utf16_strings_preview(chunk_after),
+                    "entropy_before": entropy_before,
+                    "entropy_after": entropy_after,
+                    "entropy_delta": round(entropy_after - entropy_before, 6),
+                    "magic_detected": detect_magic_in_diff(chunk_before, chunk_after),
                 }
             )
     return ranges, truncated

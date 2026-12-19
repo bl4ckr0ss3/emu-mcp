@@ -42,6 +42,7 @@ def build_mcp_server(engine: Engine | None = None) -> Any:
         os: str | None = None,
         abi: str | None = None,
         kind: str | None = None,
+        init_win_env: bool = True,
     ) -> dict[str, Any]:
         """Create an emulation session from shellcode hex or a PE/ELF/Mach-O path/bytes."""
         return _invoke(
@@ -55,6 +56,7 @@ def build_mcp_server(engine: Engine | None = None) -> Any:
             os=os,
             abi=abi,
             kind=kind,
+            init_win_env=init_win_env,
         )
 
     @mcp.tool()
@@ -249,6 +251,41 @@ def build_mcp_server(engine: Engine | None = None) -> Any:
         return _invoke(engine, "get_api_log", session_id=session_id)
 
     @mcp.tool()
+    def setup_windows_env(
+        session_id: str | None = None,
+        image_name: str = "sample.exe",
+    ) -> dict[str, Any]:
+        """Map synthetic TEB/PEB, PEB_LDR_DATA, and fake DLL export tables for PEB-walking shellcode."""
+        return _invoke(engine, "setup_windows_env", session_id=session_id, image_name=image_name)
+
+    @mcp.tool()
+    def scan_unpacked_payloads(session_id: str | None = None, min_size: int = 64) -> dict[str, Any]:
+        """Scan writable/allocated memory for embedded PE, ELF, or Mach-O payloads."""
+        return _invoke(engine, "scan_unpacked_payloads", session_id=session_id, min_size=min_size)
+
+    @mcp.tool()
+    def dump_memory_to_file(
+        address: str,
+        size: int,
+        output_path: str,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Dump emulator memory to disk and return hashes plus detected file magic."""
+        return _invoke(
+            engine,
+            "dump_memory_to_file",
+            session_id=session_id,
+            address=address,
+            size=size,
+            output_path=output_path,
+        )
+
+    @mcp.tool()
+    def find_crypto_patterns(session_id: str | None = None) -> dict[str, Any]:
+        """Scan memory and trace loops for AES, ChaCha20, SHA-256, MD5, CRC32, RC4, and XOR/ROL/ROR patterns."""
+        return _invoke(engine, "find_crypto_patterns", session_id=session_id)
+
+    @mcp.tool()
     def trace_start(session_id: str | None = None) -> dict[str, Any]:
         """Start instruction/memory tracing for Tenet export and summaries."""
         return _invoke(engine, "trace_start", session_id=session_id)
@@ -276,6 +313,66 @@ def build_mcp_server(engine: Engine | None = None) -> Any:
     ) -> dict[str, Any]:
         """Disassemble instructions at address or the current PC."""
         return _invoke(engine, "disassemble", session_id=session_id, address=address, count=count)
+
+    @mcp.tool()
+    def sync_from_idb(
+        arch: str | None = None,
+        segments: list[dict[str, Any]] | None = None,
+        entry: str | None = None,
+        cursor: str | None = None,
+        image_base: str | None = None,
+        start_ea: str | None = None,
+        end_ea: str | None = None,
+        path: str | None = None,
+        binary_path: str | None = None,
+        registers: dict[str, Any] | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Push the current IDA cursor, function bounds, bytes, and optional registers into emu-mcp."""
+        return _invoke(
+            engine,
+            "ida_sync_from_idb",
+            arch=arch,
+            segments=segments,
+            entry=entry,
+            cursor=cursor,
+            image_base=image_base,
+            start_ea=start_ea,
+            end_ea=end_ea,
+            path=path,
+            binary_path=binary_path,
+            registers=registers,
+            session_id=session_id,
+        )
+
+    @mcp.tool()
+    def emulate_cursor(
+        session_id: str | None = None,
+        cursor: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+        start_ea: str | None = None,
+        end_ea: str | None = None,
+        max_instructions: int = 1000000,
+        timeout_ms: int = 5000,
+        min_length: int = 4,
+        tenet_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Emulate the current IDA function or EA range and return comments, names, strings, and a Tenet trace path."""
+        return _invoke(
+            engine,
+            "ida_emulate_cursor",
+            session_id=session_id,
+            cursor=cursor,
+            start=start,
+            end=end,
+            start_ea=start_ea,
+            end_ea=end_ea,
+            max_instructions=max_instructions,
+            timeout_ms=timeout_ms,
+            min_length=min_length,
+            tenet_path=tenet_path,
+        )
 
     @mcp.tool()
     def ida_sync(

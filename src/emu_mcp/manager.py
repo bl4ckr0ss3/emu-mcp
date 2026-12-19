@@ -29,6 +29,7 @@ class SessionManager:
         os_name: str | None = None,
         abi: str | None = None,
         kind: str | None = None,
+        init_win_env: bool = True,
     ) -> EmulationSession:
         image = self._load_image(
             shellcode_hex=shellcode_hex,
@@ -42,7 +43,7 @@ class SessionManager:
         with self._lock:
             self._counter += 1
             session_id = f"emu-{self._counter}"
-            session = EmulationSession(session_id, image, abi=abi)
+            session = EmulationSession(session_id, image, abi=abi, init_win_env=bool(init_win_env))
             self._sessions[session_id] = session
             self.default_session_id = session_id
             return session

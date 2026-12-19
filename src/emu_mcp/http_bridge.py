@@ -112,8 +112,14 @@ def _make_handler(engine: Engine) -> type[BaseHTTPRequestHandler]:
                         raise EmuMcpError("RPC call requires method", code="invalid_argument")
                     self._send(200, engine.dispatch(str(method), params))
                     return
-                if path == "/v1/ida/sync":
+                if path in {"/v1/ida/sync", "/ida/sync"}:
                     self._send(200, engine.ida_sync(**payload))
+                    return
+                if path in {"/ida/sync_from_idb", "/v1/ida/sync_from_idb"}:
+                    self._send(200, engine.dispatch("ida_sync_from_idb", payload))
+                    return
+                if path in {"/ida/emulate_cursor", "/v1/ida/emulate_cursor"}:
+                    self._send(200, engine.dispatch("ida_emulate_cursor", payload))
                     return
                 if path == "/v1/ida/emulate":
                     session_id = payload.get("session_id")

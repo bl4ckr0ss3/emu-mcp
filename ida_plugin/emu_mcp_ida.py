@@ -12,6 +12,7 @@ from emu_mcp_protocol import (
     DEFAULT_BRIDGE,
     BridgeClient,
     IdaBackend,
+    emulate_cursor,
     emulate_range,
     normalize_arch,
     sync_idb,
@@ -103,6 +104,11 @@ class RealIdaBackend:
 
         ida_kernwin.msg(text)
 
+    def input_path(self) -> str:
+        import ida_nalt
+
+        return str(ida_nalt.get_input_file_path() or "")
+
 
 def _backend() -> IdaBackend:
     return RealIdaBackend()
@@ -132,10 +138,29 @@ def action_emulate_function() -> None:
     backend = _backend()
     if not _SESSION.get("id"):
         action_sync()
-    cursor = backend.cursor()
-    bounds = backend.function_bounds(cursor)
-    start, end = bounds if bounds else (cursor, None)
-    emulate_range(backend, _client(), _SESSION["id"], start, end)
+    result = emulate_cursor(backend, _client(), _SESSION["id"])
+    strings = result.get("decrypted_strings") or []
+    backend.message(
+        f"[emu-mcp] Emulate current function: {len(strings)} decrypted strings, "
+        f"trace={result.get('tenet_trace_path')}\n"
+    )
+
+
+def action_export_tenet() -> None:
+    backend = _backend()
+    if not _SESSION.get("id"):
+        action_sync()
+    exported = _client().rpc("export_tenet", session_id=_SESSION["id"])
+    path = exported.get("path")
+    if not path:
+        import tempfile
+        from pathlib import Path
+
+        handle = tempfile.NamedTemporaryFile(prefix="emu-mcp-", suffix=".trace", delete=False)
+        path = handle.name
+        handle.close()
+        Path(path).write_text(exported.get("trace") or "", encoding="utf-8")
+    backend.message(f"[emu-mcp] Tenet trace ready: {path}\n")
 
 
 def action_emulate_cursor() -> None:
@@ -181,8 +206,9 @@ class EmuMcpPlugin:
 
         actions = (
             ("emu_mcp:sync", "emu-mcp: Sync IDB to emulator", action_sync),
-            ("emu_mcp:emu_func", "emu-mcp: Emulate current function", action_emulate_function),
+            ("emu_mcp:emu_func", "Emu-MCP: Emulate current function", action_emulate_function),
             ("emu_mcp:emu_here", "emu-mcp: Emulate from cursor", action_emulate_cursor),
+            ("emu_mcp:tenet", "Emu-MCP: Export & load Tenet trace", action_export_tenet),
             ("emu_mcp:writeback", "emu-mcp: Write back strings/comments", action_writeback),
         )
         for action_id, label, callback in actions:

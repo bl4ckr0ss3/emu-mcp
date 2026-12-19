@@ -56,6 +56,9 @@ class FakeIda:
     def message(self, text: str) -> None:
         self.messages.append(text)
 
+    def input_path(self) -> str:
+        return "sample.bin"
+
 
 def test_normalize_arch_and_payload() -> None:
     assert protocol.normalize_arch("metapc", 64) == "x64"
@@ -66,6 +69,11 @@ def test_normalize_arch_and_payload() -> None:
     assert payload["arch"] == "x64"
     assert len(payload["segments"]) == 2
     assert payload["segments"][0]["bytes_hex"] == backend.code.hex()
+    assert payload["start_ea"] == "0x10000000"
+    assert payload["path"] == "sample.bin"
+    cursor_payload = protocol.build_emulate_cursor_payload(backend, "emu-1")
+    assert cursor_payload["session_id"] == "emu-1"
+    assert cursor_payload["start_ea"] == "0x10000000"
 
 
 def test_plugin_sync_emulate_writeback_against_bridge() -> None:
@@ -85,6 +93,19 @@ def test_plugin_sync_emulate_writeback_against_bridge() -> None:
         assert any("HELLO_EMU_MCP" in text for text in backend.comments.values())
         assert backend.names
         assert backend.messages
+        cursor_backend = FakeIda()
+        synced = protocol.sync_idb(cursor_backend, client)
+        cursor_result = protocol.emulate_cursor(
+            cursor_backend,
+            client,
+            synced["session_id"],
+            max_instructions=10000,
+        )
+        annotations = protocol.annotation_payload(cursor_result)
+        assert annotations["comments"]
+        assert annotations["decrypted_strings"]
+        assert annotations["tenet_trace_path"]
+        assert any("HELLO_EMU_MCP" in item["text"] for item in annotations["comments"])
     finally:
         bridge.stop()
         engine.manager.close_all()
@@ -103,3 +124,14 @@ def test_plugin_module_exports_entry() -> None:
     )
     assert applied["comments"] == 1
     assert applied["names"] == 1
+    backend = FakeIda()
+    applied_new = protocol.apply_writeback(
+        backend,
+        {
+            "comments": [{"ea": "0x10001000", "text": "emu-mcp: decrypted", "repeatable": True}],
+            "names": [{"ea": "0x10001000", "name": "str_DECRYPTED"}],
+            "decrypted_strings": [{"value": "DECRYPTED"}],
+        },
+    )
+    assert applied_new["comments"] == 1
+    assert backend.comments[0x10001000] == "emu-mcp: decrypted"
