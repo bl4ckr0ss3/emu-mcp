@@ -39,9 +39,20 @@ jobs:
         run: |
           import json
           import subprocess
+          import tomllib
           from importlib.metadata import version
 
           subprocess.run(["emu-mcp", "--help"], check=True)
           report = json.loads(subprocess.check_output(["emu-mcp", "--doctor", "json"]))
           assert report["ok"], report
           assert report["version"] == version("emu-mcp"), report
+
+          cmd = ["emu-mcp", "--print-config"]
+          entry = json.loads(subprocess.check_output(cmd))["mcpServers"]["emu-mcp"]
+          codex = tomllib.loads(subprocess.check_output([*cmd, "toml"], text=True))
+          assert entry == codex["mcp_servers"]["emu-mcp"]
+          proc = subprocess.run(
+              [entry["command"], *entry["args"]], input=b"", capture_output=True, timeout=30
+          )
+          assert proc.returncode == 0, proc.stderr
+          assert proc.stdout == b"", proc.stdout
