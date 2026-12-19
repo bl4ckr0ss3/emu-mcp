@@ -14,7 +14,12 @@ class EmuMcpError(Exception):
 
 class SessionNotFound(EmuMcpError):
     def __init__(self, session_id: str) -> None:
-        super().__init__(f"Unknown session: {session_id}", code="session_not_found")
+        message = (
+            f"Unknown session: {session_id}"
+            if session_id
+            else "No active session. Use list_sessions to check which sessions are open."
+        )
+        super().__init__(message, code="session_not_found")
 
 
 class LoadError(EmuMcpError):
