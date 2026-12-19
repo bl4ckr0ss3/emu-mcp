@@ -5,12 +5,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from contextlib import ExitStack
 
 from emu_mcp import __version__
-from emu_mcp.engine import get_engine
-from emu_mcp.http_bridge import IdaBridge
-from emu_mcp.mcp_compat import run_mcp_server
-from emu_mcp.mcp_server import build_mcp_server
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,6 +19,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", action="version", version=f"emu-mcp {__version__}")
+    parser.add_argument(
+        "--doctor",
+        nargs="?",
+        const="text",
+        choices=("text", "json"),
+        help="Check runtime imports and exit without starting a server (default output: text)",
+    )
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http", "http", "sse"),
@@ -57,30 +61,44 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.doctor:
+        from emu_mcp.doctor import run_doctor
+
+        return run_doctor(args.doctor)
+
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
-    engine = get_engine()
-    bridge: IdaBridge | None = None
-    if args.ida_bridge:
-        bridge = IdaBridge(engine=engine, host=args.ida_host, port=args.ida_port)
+    with ExitStack() as cleanup:
         try:
-            bridge.start(background=True)
-        except OSError as exc:
-            logging.getLogger("emu_mcp").error("Failed to start IDA bridge: %s", exc)
+            from emu_mcp.engine import get_engine
+            from emu_mcp.http_bridge import IdaBridge
+            from emu_mcp.mcp_compat import run_mcp_server
+            from emu_mcp.mcp_server import build_mcp_server
+
+            engine = get_engine()
+            cleanup.callback(engine.manager.close_all)
+            server = build_mcp_server(engine)
+        except (ImportError, OSError) as exc:
+            print(f"emu-mcp: {exc}. Run 'emu-mcp --doctor' to check the installation.", file=sys.stderr)
             return 1
-        logging.getLogger("emu_mcp").info("IDA bridge: %s", bridge.url)
-    server = build_mcp_server(engine)
-    try:
-        run_mcp_server(server, args.transport, args.host, args.port)
-    except KeyboardInterrupt:
-        return 0
-    finally:
-        if bridge is not None:
-            bridge.stop()
-        engine.manager.close_all()
+
+        if args.ida_bridge:
+            bridge = IdaBridge(engine=engine, host=args.ida_host, port=args.ida_port)
+            try:
+                bridge.start(background=True)
+            except OSError as exc:
+                logging.getLogger("emu_mcp").error("Failed to start IDA bridge: %s", exc)
+                return 1
+            cleanup.callback(bridge.stop)
+            logging.getLogger("emu_mcp").info("IDA bridge: %s", bridge.url)
+
+        try:
+            run_mcp_server(server, args.transport, args.host, args.port)
+        except KeyboardInterrupt:
+            return 0
     return 0
 
 

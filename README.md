@@ -54,16 +54,57 @@ flowchart LR
 
 ## Install
 
-```bash
-git clone https://github.com/bl4ckr0ss3/emu-mcp.git && cd emu-mcp && python3 -m pip install -e ".[dev]"
+Use Python 3.10 or newer. The package installs Unicorn, Capstone, LIEF and the MCP SDK.
+
+Clone the repository and enter the project directory.
+
+```sh
+git clone https://github.com/bl4ckr0ss3/emu-mcp.git
+cd emu-mcp
 ```
 
-Python 3.10+. Runtime dependencies: `unicorn`, `capstone`, `lief`, `mcp`.
+### Windows PowerShell
+
+This example uses Python 3.13. Calling the virtual environment's executables
+directly also works when script activation is disabled.
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\emu-mcp.exe --doctor
+```
+
+Use the full path to `.venv\Scripts\emu-mcp.exe` in your MCP client config.
+For development, replace `install .` with `install -e ".[dev]"`.
+
+### Linux and macOS
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
+emu-mcp --doctor
+```
+
+### Start the server
+
+With the virtual environment on your `PATH`, run either command below.
 
 ```bash
 emu-mcp                                          # stdio MCP + IDA bridge on 127.0.0.1:8741
 emu-mcp --transport streamable-http --port 8000  # HTTP MCP at /mcp
 ```
+
+### Check the installation
+
+Run `emu-mcp --doctor` in the same environment your MCP client uses. It prints
+the Python and package versions and checks that each runtime dependency loads,
+including native libraries. It exits without starting the server or the IDA bridge.
+
+Use `emu-mcp --doctor json` for scripts. The exit status is `0` if all imports
+succeed and `1` if any dependency is missing or fails to load. The report lists
+every dependency, so you can fix multiple errors at once. Both `--help` and
+`--version` work even if you have only installed the package itself.
 
 ## MCP client config
 
@@ -339,8 +380,11 @@ Protocol helpers in `emu_mcp_protocol.py` have no `idaapi` dependency and are un
 
 ## Tests
 
+Install the development dependencies in your virtual environment first.
+
 ```bash
-python3 -m pytest -v
+python -m pip install -e ".[dev]"
+python -m pytest -v
 ```
 
 The suite executes real x86, x86-64, and ARM64 machine code: PEB walks, ROR13 API hashing, XOR decryption, unpacker dumps, crypto constants, MCP transports, and IDA bridge/plugin sync.
