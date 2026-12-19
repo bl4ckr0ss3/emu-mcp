@@ -36,7 +36,12 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         const="text",
         choices=("text", "json"),
-        help="Check runtime imports and exit without starting a server (default output: text)",
+        help="Check runtime imports and exit (default output: text)",
+    )
+    parser.add_argument(
+        "--check-stdio",
+        action="store_true",
+        help="With --doctor, start a temporary local server without the IDA bridge and ping it",
     )
     actions.add_argument(
         "--print-config",
@@ -80,13 +85,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.ida_bridge is None:
-        args.ida_bridge = args.print_config is None
+    if args.check_stdio and not args.doctor:
+        parser.error("--check-stdio requires --doctor")
     if args.doctor:
         from emu_mcp.doctor import run_doctor
 
-        return run_doctor(args.doctor)
+        return run_doctor(args.doctor, check_stdio=args.check_stdio)
 
+    if args.ida_bridge is None:
+        args.ida_bridge = args.print_config is None
     if args.print_config:
         from emu_mcp.client_config import render_config
 

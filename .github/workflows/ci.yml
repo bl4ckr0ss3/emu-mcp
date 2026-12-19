@@ -43,9 +43,10 @@ jobs:
           from importlib.metadata import version
 
           subprocess.run(["emu-mcp", "--help"], check=True)
-          report = json.loads(subprocess.check_output(["emu-mcp", "--doctor", "json"]))
+          report = json.loads(subprocess.check_output(["emu-mcp", "--doctor", "json", "--check-stdio"], timeout=60))
           assert report["ok"], report
           assert report["version"] == version("emu-mcp"), report
+          assert report["stdio"]["server"] == "emu-mcp", report
 
           cmd = ["emu-mcp", "--print-config"]
           entry = json.loads(subprocess.check_output(cmd))["mcpServers"]["emu-mcp"]

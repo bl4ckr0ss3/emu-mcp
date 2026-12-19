@@ -56,10 +56,42 @@ def test_doctor_reports_missing_dependencies() -> None:
     assert proc.returncode == 1
     report = json.loads(proc.stdout)
     assert report["ok"] is False
+    assert "stdio" not in report
     assert set(report["dependencies"]) == {"unicorn", "capstone", "lief", "mcp"}
     for name, check in report["dependencies"].items():
         assert check["version"] is None
         assert name in check["error"]
+
+
+def test_check_stdio_requires_doctor() -> None:
+    proc = _without_dependencies("--check-stdio")
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert "--check-stdio requires --doctor" in proc.stderr
+
+
+def test_check_stdio_skips_incomplete_install() -> None:
+    proc = _without_dependencies("--doctor", "json", "--check-stdio")
+    assert proc.returncode == 1
+    report = json.loads(proc.stdout)
+    assert report["ok"] is False
+    assert report["stdio"]["skipped"] is True
+
+
+def test_check_stdio_connects_to_local_server() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "emu_mcp", "--doctor", "json", "--check-stdio"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    report = json.loads(proc.stdout)
+    assert report["ok"] is True
+    assert report["stdio"]["ok"] is True
+    assert report["stdio"]["server"] == "emu-mcp"
+    assert report["stdio"]["protocol"]
+    assert report["stdio"]["duration_ms"] >= 0
 
 
 def test_startup_suggests_doctor_without_polluting_stdio() -> None:

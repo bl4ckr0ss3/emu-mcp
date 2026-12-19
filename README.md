@@ -105,6 +105,26 @@ succeed and `1` if any dependency is missing or fails to load. The report lists
 every dependency, so you can fix multiple errors at once. Both `--help` and
 `--version` work even if you have only installed the package itself.
 
+### Test a local MCP connection
+
+Run an optional end-to-end check from the same environment.
+
+```bash
+emu-mcp --doctor --check-stdio
+emu-mcp --doctor json --check-stdio
+```
+
+After checking imports, the command starts a temporary stdio server with the
+IDA bridge disabled. It initializes the connection, sends a ping, then closes
+the server. It opens no listening port and creates no emulation session.
+The report includes the server identity, negotiated protocol and elapsed time
+including startup and shutdown. The connection check has a 30-second timeout.
+
+In JSON mode, check `ok` for the overall result and `stdio` for the connection
+details. If a dependency fails to load, `stdio.skipped` is true. The command
+returns 1 if any requested check fails. Plain `--doctor` still checks imports
+only and preserves the original JSON format.
+
 ## MCP client config
 
 Generate a local stdio configuration from the environment where you installed
