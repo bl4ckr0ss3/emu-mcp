@@ -10,6 +10,17 @@ from contextlib import ExitStack
 from emu_mcp import __version__
 
 
+def _port(value: str) -> int:
+    message = "expected an integer from 0 to 65535 (0 requests an available port)"
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(message) from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(message)
+    return port
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="emu-mcp",
@@ -33,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="MCP transport (default: stdio). 'http' is an alias for streamable-http.",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP/SSE MCP transports")
-    parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP/SSE MCP transports")
+    parser.add_argument("--port", type=_port, default=8000, help="MCP HTTP/SSE port (default: 8000)")
     parser.add_argument(
         "--ida-bridge",
         dest="ida_bridge",
@@ -48,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable the IDA Pro HTTP bridge",
     )
     parser.add_argument("--ida-host", default="127.0.0.1", help="Bind host for the IDA HTTP bridge")
-    parser.add_argument("--ida-port", type=int, default=8741, help="Bind port for the IDA HTTP bridge")
+    parser.add_argument("--ida-port", type=_port, default=8741, help="IDA HTTP bridge port (default: 8741)")
     parser.add_argument(
         "--log-level",
         default="INFO",
@@ -65,6 +76,18 @@ def main(argv: list[str] | None = None) -> int:
         from emu_mcp.doctor import run_doctor
 
         return run_doctor(args.doctor)
+
+    if (
+        args.transport != "stdio"
+        and args.ida_bridge
+        and args.port != 0
+        and args.port == args.ida_port
+        and args.host.casefold() == args.ida_host.casefold()
+    ):
+        parser.error(
+            f"MCP and the IDA bridge both use {args.host}:{args.port}. "
+            "Choose a different --port or --ida-port, or use --no-ida-bridge."
+        )
 
     logging.basicConfig(
         level=getattr(logging, args.log_level),

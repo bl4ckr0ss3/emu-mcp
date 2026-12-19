@@ -146,6 +146,37 @@ def runtime(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return runtime
 
 
+@pytest.mark.parametrize("flag", ["--port", "--ida-port"])
+@pytest.mark.parametrize("value", ["-1", "65536", "abc"])
+def test_invalid_port_fails_before_startup(flag: str, value: str) -> None:
+    proc = _without_dependencies(flag, value)
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert flag in proc.stderr and "65535" in proc.stderr
+
+
+@pytest.mark.parametrize("transport", ["http", "streamable-http", "sse"])
+def test_reject_duplicate_listeners(transport: str) -> None:
+    proc = _without_dependencies("--transport", transport, "--port", "8741")
+    assert proc.returncode == 2
+    assert proc.stdout == ""
+    assert "--ida-port" in proc.stderr and "--no-ida-bridge" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--port", "8741"],
+        ["--transport", "http", "--port", "8741", "--no-ida-bridge"],
+        ["--transport", "http", "--port", "0", "--ida-port", "0"],
+        ["--transport", "sse", "--port", "65535", "--ida-port", "65535", "--ida-host", "127.0.0.2"],
+    ],
+)
+def test_valid_listener_combinations(runtime: Mock, args: list[str]) -> None:
+    assert cli.main(args) == 0
+    runtime.run.assert_called_once()
+
+
 def test_missing_sdk_does_not_start_bridge(runtime: Mock, capsys: pytest.CaptureFixture[str]) -> None:
     runtime.build.side_effect = ModuleNotFoundError("No module named 'mcp'")
     assert cli.main([]) == 1
