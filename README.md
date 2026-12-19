@@ -65,6 +65,17 @@ emu-mcp                                          # stdio MCP + IDA bridge on 127
 emu-mcp --transport streamable-http --port 8000  # HTTP MCP at /mcp
 ```
 
+### Check the installation
+
+Run `emu-mcp --doctor` in the same environment your MCP client uses. It prints
+the Python and package versions and checks that each runtime dependency loads,
+including native libraries. It exits without starting the server or the IDA bridge.
+
+Use `emu-mcp --doctor json` for scripts. The exit status is `0` if all imports
+succeed and `1` if any dependency is missing or fails to load. The report lists
+every dependency, so you can fix multiple errors at once. Both `--help` and
+`--version` work even if you have only installed the package itself.
+
 ## MCP client config
 
 Use an absolute path to `emu-mcp` if the host `PATH` does not include the virtualenv.
