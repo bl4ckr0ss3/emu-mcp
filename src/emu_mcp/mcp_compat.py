@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 
@@ -43,17 +44,25 @@ def run_mcp_server(server: Any, transport: str, host: str, port: int) -> None:
         "sse": "sse",
         "stdio": "stdio",
     }.get(transport, transport)
-    kwargs: dict[str, Any] = {}
-    if transport_name != "stdio":
-        kwargs.update(host=host, port=port)
-    try:
-        server.run(transport=transport_name, **kwargs)
+    if transport_name == "stdio":
+        server.run(transport=transport_name)
         return
+
+    # Decide how to pass the bind address before starting the server. A
+    # TypeError raised inside run() must propagate without a second launch.
+    run = server.run
+    try:
+        signature = inspect.signature(run)
+    except (TypeError, ValueError):
+        signature = None  # Opaque callable: keep the direct SDK call.
+    kwargs: dict[str, Any] = {"host": host, "port": port}
+    try:
+        if signature is not None:
+            signature.bind_partial(**kwargs)
     except TypeError:
         settings = getattr(server, "settings", None)
-        if settings is not None and transport_name != "stdio":
-            if hasattr(settings, "host"):
-                settings.host = host
-            if hasattr(settings, "port"):
-                settings.port = port
-        server.run(transport=transport_name)
+        for name, value in kwargs.items():
+            if hasattr(settings, name):
+                setattr(settings, name, value)
+        kwargs = {}
+    run(transport=transport_name, **kwargs)
