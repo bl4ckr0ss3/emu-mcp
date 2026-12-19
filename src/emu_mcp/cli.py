@@ -1,0 +1,88 @@
+"""Command-line entry point for emu-mcp."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+
+from emu_mcp import __version__
+from emu_mcp.engine import get_engine
+from emu_mcp.http_bridge import IdaBridge
+from emu_mcp.mcp_compat import run_mcp_server
+from emu_mcp.mcp_server import build_mcp_server
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="emu-mcp",
+        description=(
+            "Unicorn Engine emulation and tracing MCP server with an IDA Pro HTTP bridge. "
+            "Designed for AI-assisted reverse engineering and malware analysis."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"emu-mcp {__version__}")
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http", "http", "sse"),
+        default="stdio",
+        help="MCP transport (default: stdio). 'http' is an alias for streamable-http.",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP/SSE MCP transports")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port for HTTP/SSE MCP transports")
+    parser.add_argument(
+        "--ida-bridge",
+        dest="ida_bridge",
+        action="store_true",
+        default=True,
+        help="Start the IDA Pro HTTP bridge (default: enabled)",
+    )
+    parser.add_argument(
+        "--no-ida-bridge",
+        dest="ida_bridge",
+        action="store_false",
+        help="Disable the IDA Pro HTTP bridge",
+    )
+    parser.add_argument("--ida-host", default="127.0.0.1", help="Bind host for the IDA HTTP bridge")
+    parser.add_argument("--ida-port", type=int, default=8741, help="Bind port for the IDA HTTP bridge")
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+        help="Log level written to stderr",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    engine = get_engine()
+    bridge: IdaBridge | None = None
+    if args.ida_bridge:
+        bridge = IdaBridge(engine=engine, host=args.ida_host, port=args.ida_port)
+        try:
+            bridge.start(background=True)
+        except OSError as exc:
+            logging.getLogger("emu_mcp").error("Failed to start IDA bridge: %s", exc)
+            return 1
+        logging.getLogger("emu_mcp").info("IDA bridge: %s", bridge.url)
+    server = build_mcp_server(engine)
+    try:
+        run_mcp_server(server, args.transport, args.host, args.port)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if bridge is not None:
+            bridge.stop()
+        engine.manager.close_all()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

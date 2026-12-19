@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "emu-mcp"
+version = "0.1.0"
+description = "Unicorn Engine emulation and tracing MCP server with IDA Pro integration"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "BLACKROSE" }]
+keywords = [
+    "unicorn",
+    "emulation",
+    "mcp",
+    "ida-pro",
+    "reverse-engineering",
+    "malware-analysis",
+    "tenet",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Disassemblers",
+]
+dependencies = [
+    "unicorn>=2.0.1",
+    "capstone>=5.0.0",
+    "lief>=0.14.0",
+    "mcp>=1.12.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+emu-mcp = "emu_mcp.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/bl4ckr0ss3/emu-mcp"
+Repository = "https://github.com/bl4ckr0ss3/emu-mcp"
+Issues = "https://github.com/bl4ckr0ss3/emu-mcp/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+emu_mcp = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "ida_plugin"]
+
+addopts = "-q --strict-markers -p no:asyncio"
+filterwarnings = ["error"]
