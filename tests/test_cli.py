@@ -42,6 +42,15 @@ def test_cli_version() -> None:
     assert proc.stdout.strip() == f"emu-mcp {__version__}"
 
 
+def test_print_config_without_dependencies() -> None:
+    proc = _without_dependencies("--print-config")
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+    server = json.loads(proc.stdout)["mcpServers"]["emu-mcp"]
+    assert server["command"] == sys.executable
+    assert server["args"] == ["-m", "emu_mcp", "--transport", "stdio", "--no-ida-bridge"]
+
+
 def test_doctor_reports_missing_dependencies() -> None:
     proc = _without_dependencies("--doctor", "json")
     assert proc.returncode == 1

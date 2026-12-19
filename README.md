@@ -74,7 +74,6 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\emu-mcp.exe --doctor
 ```
 
-Use the full path to `.venv\Scripts\emu-mcp.exe` in your MCP client config.
 For development, replace `install .` with `install -e ".[dev]"`.
 
 ### Linux and macOS
@@ -108,37 +107,33 @@ every dependency, so you can fix multiple errors at once. Both `--help` and
 
 ## MCP client config
 
-Use an absolute path to `emu-mcp` if the host `PATH` does not include the virtualenv.
+Generate a local stdio configuration from the environment where you installed
+`emu-mcp`. On Windows, substitute `.\.venv\Scripts\emu-mcp.exe` for `emu-mcp`
+if the environment is inactive.
 
-### Cursor
-
-`.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "emu-mcp": {
-      "command": "emu-mcp",
-      "args": ["--transport", "stdio"]
-    }
-  }
-}
+```bash
+emu-mcp --print-config                         # JSON
+emu-mcp --print-config toml                    # Codex
+emu-mcp --print-config toml --ida-bridge --ida-port 9020
 ```
 
-### Claude Desktop
+The command prints the current Python executable and its arguments. It exits
+without editing files or starting services. If you move your virtual environment,
+generate the configuration again.
 
-`claude_desktop_config.json`:
+| Client | Format | Where to merge the output |
+| --- | --- | --- |
+| Cursor | JSON | `.cursor/mcp.json` |
+| Claude Desktop | JSON | `claude_desktop_config.json` |
+| Windsurf | JSON | `~/.codeium/windsurf/mcp_config.json` |
+| [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli) | TOML | `~/.codex/config.toml` or the project's `.codex/config.toml` |
 
-```json
-{
-  "mcpServers": {
-    "emu-mcp": {
-      "command": "emu-mcp",
-      "args": ["--transport", "stdio"]
-    }
-  }
-}
-```
+For an existing JSON configuration, copy the `emu-mcp` entry into `mcpServers`.
+For TOML, add or update the `[mcp_servers.emu-mcp]` table. Keep unrelated entries.
+
+Generated entries disable the IDA bridge by default so multiple clients can run
+at once. Add `--ida-bridge` to the generator command if you want a client to start
+the bridge. Direct server launches still enable it by default.
 
 ### Claude Code
 
@@ -146,22 +141,11 @@ Use an absolute path to `emu-mcp` if the host `PATH` does not include the virtua
 claude mcp add emu-mcp -- emu-mcp --transport stdio
 ```
 
-### Windsurf
-
-`~/.codeium/windsurf/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "emu-mcp": {
-      "command": "emu-mcp",
-      "args": ["--transport", "stdio"]
-    }
-  }
-}
-```
-
 ### Streamable HTTP
+
+For a separately running HTTP server, configure the endpoint manually.
+The CLI rejects ports outside 0–65535 and matching host and nonzero port
+settings for the MCP and IDA listeners. Port 0 requests an available port.
 
 ```json
 {

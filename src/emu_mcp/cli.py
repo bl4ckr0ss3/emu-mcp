@@ -30,12 +30,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--version", action="version", version=f"emu-mcp {__version__}")
-    parser.add_argument(
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument(
         "--doctor",
         nargs="?",
         const="text",
         choices=("text", "json"),
         help="Check runtime imports and exit without starting a server (default output: text)",
+    )
+    actions.add_argument(
+        "--print-config",
+        nargs="?",
+        const="json",
+        choices=("json", "toml"),
+        help="Print a local stdio client configuration and exit (default: JSON, bridge off)",
     )
     parser.add_argument(
         "--transport",
@@ -49,8 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--ida-bridge",
         dest="ida_bridge",
         action="store_true",
-        default=True,
-        help="Start the IDA Pro HTTP bridge (default: enabled)",
+        default=None,
+        help="Enable the IDA Pro HTTP bridge (on for direct launches, opt-in for --print-config)",
     )
     parser.add_argument(
         "--no-ida-bridge",
@@ -72,10 +80,26 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.ida_bridge is None:
+        args.ida_bridge = args.print_config is None
     if args.doctor:
         from emu_mcp.doctor import run_doctor
 
         return run_doctor(args.doctor)
+
+    if args.print_config:
+        from emu_mcp.client_config import render_config
+
+        if args.transport != "stdio" or any(
+            getattr(args, key) != parser.get_default(key) for key in ("host", "port")
+        ):
+            parser.error("--print-config supports local stdio only. Omit --host and --port.")
+        if not args.ida_bridge and any(
+            getattr(args, key) != parser.get_default(key) for key in ("ida_host", "ida_port")
+        ):
+            parser.error("Use --ida-bridge with --ida-host or --ida-port when printing a configuration.")
+        print(render_config(args))
+        return 0
 
     if (
         args.transport != "stdio"
