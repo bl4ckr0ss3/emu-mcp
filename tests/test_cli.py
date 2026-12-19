@@ -6,10 +6,11 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
-from emu_mcp import __version__, doctor
+from emu_mcp import __version__, cli, doctor
 
 
 def _without_dependencies(*args: str) -> subprocess.CompletedProcess[str]:
@@ -59,6 +60,18 @@ def test_startup_suggests_doctor_without_polluting_stdio() -> None:
     assert "--doctor" in proc.stderr
 
 
+def test_stdio_exits_cleanly_on_eof() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "emu_mcp", "--no-ida-bridge"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ""
+
+
 def test_doctor_with_installed_dependencies() -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "emu_mcp", "--doctor"],
@@ -96,3 +109,41 @@ def test_public_classes_are_still_importable() -> None:
     assert emu_mcp.SessionManager is SessionManager
     with pytest.raises(AttributeError):
         getattr(emu_mcp, "unknown_attribute")
+
+
+@pytest.fixture
+def runtime(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    runtime = Mock()
+    monkeypatch.setattr("emu_mcp.engine.get_engine", lambda: runtime.engine)
+    monkeypatch.setattr("emu_mcp.http_bridge.IdaBridge", runtime.bridge_factory)
+    monkeypatch.setattr("emu_mcp.mcp_server.build_mcp_server", runtime.build)
+    monkeypatch.setattr("emu_mcp.mcp_compat.run_mcp_server", runtime.run)
+    return runtime
+
+
+def test_missing_sdk_does_not_start_bridge(runtime: Mock, capsys: pytest.CaptureFixture[str]) -> None:
+    runtime.build.side_effect = ModuleNotFoundError("No module named 'mcp'")
+    assert cli.main([]) == 1
+    runtime.bridge_factory.assert_not_called()
+    runtime.engine.manager.close_all.assert_called_once_with()
+    assert "--doctor" in capsys.readouterr().err
+
+
+def test_bridge_bind_failure_closes_sessions(runtime: Mock) -> None:
+    runtime.bridge_factory.return_value.start.side_effect = OSError("address already in use")
+    assert cli.main([]) == 1
+    runtime.run.assert_not_called()
+    runtime.engine.manager.close_all.assert_called_once_with()
+
+
+def test_interrupt_stops_bridge_before_closing_sessions(runtime: Mock) -> None:
+    runtime.run.side_effect = KeyboardInterrupt
+    assert cli.main([]) == 0
+    assert runtime.mock_calls[-2:] == [call.bridge_factory().stop(), call.engine.manager.close_all()]
+
+
+def test_bridge_shutdown_error_still_closes_sessions(runtime: Mock) -> None:
+    runtime.bridge_factory.return_value.stop.side_effect = RuntimeError("shutdown failed")
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        cli.main([])
+    runtime.engine.manager.close_all.assert_called_once_with()
